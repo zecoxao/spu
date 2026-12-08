@@ -17,6 +17,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - os: ubuntu-latest
+            label: linux-x64
+          - os: ubuntu-24.04-arm
+            label: linux-arm64
+          - os: macos-latest
+            label: macos-arm64
+            osx_arch: arm64
+          - os: macos-latest          # macos-13 (Intel) is retired; cross-build on Apple Silicon
+            label: macos-x64
+            osx_arch: x86_64
           - os: windows-11-arm
             label: win-arm64
     steps:
@@ -34,20 +44,30 @@ jobs:
       - name: Set up CMake + Ninja
         uses: lukka/get-cmake@latest
 
-      # --- Unix: processor module only (the emulator/debugger is Windows-only: winsock SOCKET) ---
+      # --- Unix (Linux + macOS): processor module only.
+      #     The emulator/debugger (spuemu/spudbg) is Windows-only: its GDB
+      #     server uses the winsock SOCKET type, which has no POSIX analogue
+      #     in the current sources. macOS arch is driven by CMAKE_OSX_ARCHITECTURES
+      #     (the SDK keys its lib selection off it), enabling an x86_64 cross
+      #     build on an Apple-Silicon runner. ---
       - name: Build (Unix, procmod only)
         if: runner.os != 'Windows'
         shell: bash
         run: |
+          EXTRA=""
+          if [ -n "${{ matrix.osx_arch }}" ]; then
+            EXTRA="-DCMAKE_OSX_ARCHITECTURES=${{ matrix.osx_arch }}"
+          fi
           cmake -S spu -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DSPU_BUILD_EMU=OFF \
+            $EXTRA \
             -DIDASDK="$PWD/ida-sdk/src"
           cmake --build build
 
       # --- Windows arm64: full suite. The SDK's find_msvc.cmake runs before
-      #     project(), so CMAKE_SYSTEM_PROCESSOR is unset and it defaults to
-      #     x64; pass it explicitly so it selects the arm64 target compiler
+      #     project(), so CMAKE_SYSTEM_PROCESSOR is unset and defaults to x64;
+      #     pass it explicitly so it selects the arm64 target compiler
       #     (Hostx64/arm64/cl.exe) to match arm64_win_64/ida.lib. ---
       - name: Build (Windows arm64, full suite)
         if: runner.os == 'Windows'
@@ -71,7 +91,7 @@ jobs:
         run: |
           set -e
           LABEL="${{ matrix.label }}"
-          STAGE="dist/spu-0.0.1-$LABEL"
+          STAGE="dist/spu-0.0.1-ida95-$LABEL"
           mkdir -p "$STAGE/procs" "$STAGE/cfg" "$STAGE/til/spu" "$STAGE/plugins" "$STAGE/emulator"
 
           cp spu/module/spu/spu_shadow.py        "$STAGE/procs/spu.py"
@@ -88,20 +108,19 @@ jobs:
             esac
           done
 
-          # Drop empty dirs (e.g. plugins/emulator on procmod-only Unix builds)
-          find "$STAGE" -type d -empty -delete
+          find "$STAGE" -type d -empty -delete   # drop empty plugins/emulator on procmod-only builds
 
           echo "=== staged tree ==="
           find "$STAGE" -type f | sort
-          ls "$STAGE"/procs/spu.* >/dev/null   # processor module is mandatory
+          ls "$STAGE"/procs/spu.* >/dev/null     # processor module is mandatory
 
-          ( cd dist && cmake -E tar cf "spu-0.0.1-$LABEL.zip" --format=zip "spu-0.0.1-$LABEL" )
-          echo "ZIP_PATH=dist/spu-0.0.1-$LABEL.zip" >> "$GITHUB_ENV"
+          ( cd dist && cmake -E tar cf "spu-0.0.1-ida95-$LABEL.zip" --format=zip "spu-0.0.1-ida95-$LABEL" )
+          echo "ZIP_PATH=dist/spu-0.0.1-ida95-$LABEL.zip" >> "$GITHUB_ENV"
 
       - name: Upload build artifact (backup)
         uses: actions/upload-artifact@v4
         with:
-          name: spu-0.0.1-${{ matrix.label }}
+          name: spu-0.0.1-ida95-${{ matrix.label }}
           path: ${{ env.ZIP_PATH }}
 
       - name: Attach to release 0.0.1
