@@ -44,13 +44,11 @@ jobs:
       - name: Set up CMake + Ninja
         uses: lukka/get-cmake@latest
 
-      # --- Unix (Linux + macOS): processor module only.
-      #     The emulator/debugger (spuemu/spudbg) is Windows-only: its GDB
-      #     server uses the winsock SOCKET type, which has no POSIX analogue
-      #     in the current sources. macOS arch is driven by CMAKE_OSX_ARCHITECTURES
-      #     (the SDK keys its lib selection off it), enabling an x86_64 cross
-      #     build on an Apple-Silicon runner. ---
-      - name: Build (Unix, procmod only)
+      # --- Unix (Linux + macOS): full suite. The emulator/debugger GDB server
+      #     is portable via the BSD/Winsock shim (src/net_compat.h). macOS arch
+      #     is driven by CMAKE_OSX_ARCHITECTURES (the SDK keys its lib selection
+      #     off it), enabling an x86_64 cross build on an Apple-Silicon runner. ---
+      - name: Build (Unix, full suite)
         if: runner.os != 'Windows'
         shell: bash
         run: |
@@ -60,7 +58,6 @@ jobs:
           fi
           cmake -S spu -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
-            -DSPU_BUILD_EMU=OFF \
             $EXTRA \
             -DIDASDK="$PWD/ida-sdk/src"
           cmake --build build
