@@ -10,19 +10,7 @@
 #include <sstream>
 #include <vector>
 
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <winsock2.h>
-#include <ws2tcpip.h>
-using socklen_t = int;
-#else
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <unistd.h>
-#endif
+#include "net_compat.h"
 
 namespace spu {
 
@@ -30,11 +18,7 @@ namespace {
 
 void CloseSock(intptr_t s) {
     if (s < 0) return;
-#ifdef _WIN32
     closesocket(static_cast<SOCKET>(s));
-#else
-    close(static_cast<int>(s));
-#endif
 }
 
 int HexVal(char c) {
@@ -48,14 +32,12 @@ int HexVal(char c) {
 
 GdbServer::GdbServer(SpuMachine *machine, int port)
     : machine_(machine), port_(port) {
-#ifdef _WIN32
-    WSADATA wsa{};
-    WSAStartup(MAKEWORD(2, 2), &wsa);
-#endif
+    NetInit();
 }
 
 GdbServer::~GdbServer() {
     Stop();
+    NetShutdown();
 }
 
 void GdbServer::Stop() {
