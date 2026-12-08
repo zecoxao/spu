@@ -21,6 +21,11 @@ set(SPUEMU_CORE_SOURCES
 
 add_library(spuemu_core STATIC ${SPUEMU_CORE_SOURCES})
 
+# spudbg is a shared library (IDA plugin) that links spuemu_core; its objects
+# must be position-independent so they can go into a .so on ELF platforms.
+# No-op on MSVC; -fPIC is already the default under Clang/macOS.
+set_target_properties(spuemu_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
 target_include_directories(spuemu_core
     PUBLIC
         "${CMAKE_CURRENT_SOURCE_DIR}/src"
