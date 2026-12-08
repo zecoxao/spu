@@ -17,14 +17,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-            label: linux-x64
-          - os: ubuntu-24.04-arm
-            label: linux-arm64
-          - os: macos-13
-            label: macos-x64
-          - os: macos-latest
-            label: macos-arm64
           - os: windows-11-arm
             label: win-arm64
     steps:
@@ -53,15 +45,34 @@ jobs:
             -DIDASDK="$PWD/ida-sdk/src"
           cmake --build build
 
-      # --- Windows arm64: full suite with a true native arm64 toolchain ---
+      # --- Diagnose which MSVC target toolsets the runner actually has ---
+      - name: Diagnose MSVC toolsets
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          Write-Host "VS: $vs"
+          $msvc = Get-ChildItem "$vs\VC\Tools\MSVC" -Directory | Select-Object -First 1
+          Write-Host "MSVC toolset: $($msvc.Name)"
+          Write-Host "--- host dirs ---"
+          Get-ChildItem "$($msvc.FullName)\bin" -Directory | ForEach-Object {
+            Write-Host "$($_.Name): $((Get-ChildItem $_.FullName -Directory).Name -join ', ')"
+          }
+
+      # --- Windows arm64: full suite, force native arm64 via vcvarsall ---
       - name: Build (Windows arm64, full suite)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
-          Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
-          Enter-VsDevShell -VsInstallPath "$vs" -SkipAutomaticLocation -DevCmdArguments "-arch=arm64 -host_arch=arm64"
-          cl.exe 2>&1 | Select-Object -First 1
+          $vcvars = "$vs\VC\Auxiliary\Build\vcvarsall.bat"
+          Write-Host "Importing arm64 environment from vcvarsall..."
+          cmd /c "`"$vcvars`" arm64 && set" | ForEach-Object {
+            if ($_ -match '^([^=]+)=(.*)$') {
+              [Environment]::SetEnvironmentVariable($matches[1], $matches[2])
+            }
+          }
+          Write-Host "cl resolved to: $((Get-Command cl.exe).Source)"
           cmake -S spu -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DIDASDK="$env:GITHUB_WORKSPACE/ida-sdk/src"
           if ($LASTEXITCODE -ne 0) { exit 1 }
           cmake --build build
