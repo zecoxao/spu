@@ -1,0 +1,113 @@
+name: Build Release Artifacts
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - '*'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: ${{ matrix.label }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            label: linux-x64
+          - os: ubuntu-24.04-arm
+            label: linux-arm64
+          - os: macos-13
+            label: macos-x64
+          - os: macos-latest
+            label: macos-arm64
+          - os: windows-11-arm
+            label: win-arm64
+            msvc_arch: arm64
+    steps:
+      - name: Checkout spu
+        uses: actions/checkout@v4
+        with:
+          path: spu
+
+      - name: Checkout IDA SDK
+        uses: actions/checkout@v4
+        with:
+          repository: HexRaysSA/ida-sdk
+          path: ida-sdk
+
+      - name: Set up CMake + Ninja
+        uses: lukka/get-cmake@latest
+
+      - name: Set up MSVC (Windows)
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: ${{ matrix.msvc_arch }}
+
+      - name: Configure
+        shell: bash
+        run: |
+          cmake -S spu -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DIDASDK="$PWD/ida-sdk/src"
+
+      - name: Build
+        shell: bash
+        run: cmake --build build
+
+      - name: Run emulator tests (best effort)
+        shell: bash
+        continue-on-error: true
+        run: |
+          t=$(find build -type f \( -name spuemu_tests -o -name spuemu_tests.exe \) | head -1)
+          if [ -n "$t" ]; then "$t"; else echo "no test binary"; fi
+
+      - name: Package
+        shell: bash
+        run: |
+          set -e
+          LABEL="${{ matrix.label }}"
+          STAGE="dist/spu-0.0.1-$LABEL"
+          mkdir -p "$STAGE/procs" "$STAGE/cfg" "$STAGE/til/spu" "$STAGE/plugins" "$STAGE/emulator"
+
+          # Support files (always from source)
+          cp spu/module/spu/spu_shadow.py        "$STAGE/procs/spu.py"
+          cp spu/module/spu/cfg/SPU.cfg          "$STAGE/cfg/SPU.cfg"
+          cp spu/module/spu/til/spu_cbea.til     "$STAGE/til/spu/spu_cbea.til"
+          cp spu/module/spu/til/spu_cbea.til     "$STAGE/til/spu_cbea.til"
+
+          # Built binaries, located by name across SDK bin + build tree
+          for f in $(find ida-sdk/src/bin build -type f 2>/dev/null); do
+            case "$(basename "$f")" in
+              spu.so|spu.dylib|spu.dll)                  cp "$f" "$STAGE/procs/";;
+              spudbg.so|spudbg.dylib|spudbg.dll)         cp "$f" "$STAGE/plugins/";;
+              spuemu|spuemu.exe)                         cp "$f" "$STAGE/emulator/";;
+              spuemu_tests|spuemu_tests.exe)             cp "$f" "$STAGE/emulator/";;
+            esac
+          done
+
+          echo "=== staged tree ==="
+          find "$STAGE" -type f
+          # Fail if the processor module is missing (the essential artifact)
+          ls "$STAGE"/procs/spu.* >/dev/null
+
+          ( cd dist && cmake -E tar cf "spu-0.0.1-$LABEL.zip" --format=zip "spu-0.0.1-$LABEL" )
+          echo "ZIP_PATH=dist/spu-0.0.1-$LABEL.zip" >> "$GITHUB_ENV"
+
+      - name: Upload build artifact (backup)
+        uses: actions/upload-artifact@v4
+        with:
+          name: spu-0.0.1-${{ matrix.label }}
+          path: ${{ env.ZIP_PATH }}
+
+      - name: Attach to release 0.0.1
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload 0.0.1 "$ZIP_PATH" --clobber --repo "${{ github.repository }}"
