@@ -27,7 +27,6 @@ jobs:
             label: macos-arm64
           - os: windows-11-arm
             label: win-arm64
-            msvc_arch: arm64
     steps:
       - name: Checkout spu
         uses: actions/checkout@v4
@@ -43,29 +42,37 @@ jobs:
       - name: Set up CMake + Ninja
         uses: lukka/get-cmake@latest
 
-      - name: Set up MSVC (Windows)
-        if: runner.os == 'Windows'
-        uses: ilammy/msvc-dev-cmd@v1
-        with:
-          arch: ${{ matrix.msvc_arch }}
-
-      - name: Configure
+      # --- Unix: processor module only (the emulator/debugger is Windows-only: winsock SOCKET) ---
+      - name: Build (Unix, procmod only)
+        if: runner.os != 'Windows'
         shell: bash
         run: |
           cmake -S spu -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
+            -DSPU_BUILD_EMU=OFF \
             -DIDASDK="$PWD/ida-sdk/src"
+          cmake --build build
 
-      - name: Build
-        shell: bash
-        run: cmake --build build
+      # --- Windows arm64: full suite with a true native arm64 toolchain ---
+      - name: Build (Windows arm64, full suite)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath "$vs" -SkipAutomaticLocation -DevCmdArguments "-arch=arm64 -host_arch=arm64"
+          cl.exe 2>&1 | Select-Object -First 1
+          cmake -S spu -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DIDASDK="$env:GITHUB_WORKSPACE/ida-sdk/src"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          cmake --build build
+          if ($LASTEXITCODE -ne 0) { exit 1 }
 
       - name: Run emulator tests (best effort)
         shell: bash
         continue-on-error: true
         run: |
           t=$(find build -type f \( -name spuemu_tests -o -name spuemu_tests.exe \) | head -1)
-          if [ -n "$t" ]; then "$t"; else echo "no test binary"; fi
+          if [ -n "$t" ]; then "$t"; else echo "no test binary (procmod-only build)"; fi
 
       - name: Package
         shell: bash
@@ -75,26 +82,26 @@ jobs:
           STAGE="dist/spu-0.0.1-$LABEL"
           mkdir -p "$STAGE/procs" "$STAGE/cfg" "$STAGE/til/spu" "$STAGE/plugins" "$STAGE/emulator"
 
-          # Support files (always from source)
           cp spu/module/spu/spu_shadow.py        "$STAGE/procs/spu.py"
           cp spu/module/spu/cfg/SPU.cfg          "$STAGE/cfg/SPU.cfg"
           cp spu/module/spu/til/spu_cbea.til     "$STAGE/til/spu/spu_cbea.til"
           cp spu/module/spu/til/spu_cbea.til     "$STAGE/til/spu_cbea.til"
 
-          # Built binaries, located by name across SDK bin + build tree
           for f in $(find ida-sdk/src/bin build -type f 2>/dev/null); do
             case "$(basename "$f")" in
-              spu.so|spu.dylib|spu.dll)                  cp "$f" "$STAGE/procs/";;
-              spudbg.so|spudbg.dylib|spudbg.dll)         cp "$f" "$STAGE/plugins/";;
-              spuemu|spuemu.exe)                         cp "$f" "$STAGE/emulator/";;
-              spuemu_tests|spuemu_tests.exe)             cp "$f" "$STAGE/emulator/";;
+              spu.so|spu.dylib|spu.dll)          cp "$f" "$STAGE/procs/";;
+              spudbg.so|spudbg.dylib|spudbg.dll) cp "$f" "$STAGE/plugins/";;
+              spuemu|spuemu.exe)                 cp "$f" "$STAGE/emulator/";;
+              spuemu_tests|spuemu_tests.exe)     cp "$f" "$STAGE/emulator/";;
             esac
           done
 
+          # Drop empty dirs (e.g. plugins/emulator on procmod-only Unix builds)
+          find "$STAGE" -type d -empty -delete
+
           echo "=== staged tree ==="
-          find "$STAGE" -type f
-          # Fail if the processor module is missing (the essential artifact)
-          ls "$STAGE"/procs/spu.* >/dev/null
+          find "$STAGE" -type f | sort
+          ls "$STAGE"/procs/spu.* >/dev/null   # processor module is mandatory
 
           ( cd dist && cmake -E tar cf "spu-0.0.1-$LABEL.zip" --format=zip "spu-0.0.1-$LABEL" )
           echo "ZIP_PATH=dist/spu-0.0.1-$LABEL.zip" >> "$GITHUB_ENV"
@@ -109,5 +116,4 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release upload 0.0.1 "$ZIP_PATH" --clobber --repo "${{ github.repository }}"
+        run: gh release upload 0.0.1 "$ZIP_PATH" --clobber --repo "${{ github.repository }}"
